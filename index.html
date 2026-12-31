@@ -40,13 +40,20 @@ p{margin:0;max-width:74ch;text-wrap:pretty}
 <script>
 // The film lies here in locked pieces. The key is the part of the link after the #; it never leaves the browser.
 const $ = n => document.getElementById(n), film = $('film'), say = (a, b) => { $('name').textContent = a; $('line').textContent = b; }, ask = new URLSearchParams(location.search), wait = s => new Promise(r => setTimeout(r, s * 1000));
-let key, index, speed = 0;      // megabits a second, measured with every piece of picture
-async function open(path, o = {}) {      // fetch one file and unlock it; o.limit: give up after so many seconds; o.fresh: never from an old copy; o.stop: lets go of it when the viewer has jumped away
+let key, index, speed = 0, one = 0, coming = 0;      // megabits a second, measured with every piece of picture: all that came at once, and one by itself; coming: how many are on their way
+function measure(bytes, ms, side, sure) { const v = Math.min(bytes * 8 / 1e3 / Math.max(ms, 1), 400), all = v * Math.max(1, (side + coming) / 2); one = one && !sure ? .5 * one + .5 * v : v; speed = speed && !sure ? .6 * speed + .4 * all : all; }
+async function counted(r, o, stop) {      // take a piece in and watch how fast it comes; one that will be too late is given up, so a smaller one can take its place
+  const all = +r.headers.get('content-length'), t = performance.now(), side = coming, from = r.body.getReader(), parts = []; let got = 0;
+  for (;;) { const { done, value } = await from.read(); if (done) break; parts.push(value); got += value.length; const ms = performance.now() - t;
+    if (all && ms > 700 && got < all && o.late && o.late((all - got) * ms / got / 1000)) { measure(got, ms, side, true); stop.abort(); throw Error('late'); } }
+  measure(got, performance.now() - t, side); const b = new Uint8Array(got); let k = 0; for (const x of parts) { b.set(x, k); k += x.length; } return b;
+}
+async function open(path, o = {}) {      // fetch one file and unlock it; o.limit: give up after so many seconds; o.count: measure the line with it; o.late: ask whether it will come too late; o.fresh: never from an old copy; o.stop: lets go of it when the viewer has jumped away
   for (let n = 0; ; n++) {
-    const stop = o.stop || new AbortController(), bell = o.limit && setTimeout(() => stop.abort(), o.limit * 1000), t = performance.now();
+    const stop = o.stop || new AbortController(), bell = o.limit && setTimeout(() => stop.abort(), o.limit * 1000);
     try {
       const r = await fetch(path, { signal: stop.signal, cache: o.fresh ? 'no-cache' : 'default' }); if (!r.ok) throw Object.assign(Error(path + ' ' + r.status), { gone: r.status === 404 });
-      const b = new Uint8Array(await r.arrayBuffer()); if (o.count) { const v = b.length * 8 / 1e3 / Math.max(performance.now() - t, 1); speed = speed ? .45 * speed + .55 * v : v; }
+      const b = o.count ? await counted(r, o, stop) : new Uint8Array(await r.arrayBuffer());
       return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.subarray(0, 12) }, key, b.subarray(12)));
     } catch (e) { if (o.limit || stop.signal.aborted || e.gone || e.name === 'OperationError' || n > 9) throw e; await wait(.4 * 2 ** Math.min(n, 4)); } finally { clearTimeout(bell); }
   }
@@ -65,23 +72,34 @@ async function stream(MS) {
     for (;;) { await rest(b); try { b.appendBuffer(data); await rest(b); return; } catch (e) {      // full: let go of what was already seen, then of what lies far ahead
       if (e.name !== 'QuotaExceededError') throw e; const t = film.currentTime, r = b.buffered;
       if (r.length && r.start(0) < t - 6) await drop(b, 0, t - 4); else if (r.length && r.end(r.length - 1) > t + 16) await drop(b, t + 16, end); else await wait(1); } } }
-  const heads = new Map(), bad = new Set(); let now = '', first = true, loading = null;
-  function pick(p) {      // the sharpest one this browser can show and this line can carry
+  const heads = new Map(), bad = new Set(); let now = '', first = true, tidy = false;      // tidy: after a jump, let go of what lies far from the new place
+  function pick(p, ahead) {      // the sharpest one this browser can show and this line can carry
     const want = ask.get('size'); if (want && p[want]) return p[want];
-    if (p.k && !bad.has('k') && can(p.k.codec) && pixels >= 2000 && (first || speed > (phone ? 2.2 : 1.35) * p.k.rate)) return p.k;
-    return !speed || speed > 1.5 * p.l.rate ? p.l : p.s; }
+    const room = ahead > 1 ? Math.max(2, .8 * ahead) : 2, soon = s => !one || 4 * s.rate / one < room;      // after a jump the first piece has to be there within two seconds; what lies further ahead may take its time
+    if (p.k && !bad.has('k') && can(p.k.codec) && pixels >= 2000 && (first || speed > (phone ? 1.6 : 1.1) * p.k.rate && soon(p.k))) return p.k;
+    return !speed || speed > 1.4 * p.l.rate && soon(p.l) ? p.l : p.s; }
+  const line = [];      // the pieces of picture on their way, in order, at most three at once
+  const clear = () => { for (const q of line.splice(0)) { q.left = true; q.stop.abort(); } };
+  function fill() {
+    const t = film.currentTime;
+    while (line.length < (first ? 1 : 3)) {
+      const e = until(video, t), next = line.length ? line[line.length - 1].to : e ?? t; if (next >= end - .1) break;
+      const p = index.parts.find(p => next < p.to - .02) || index.parts[index.parts.length - 1], size = pick(p, next - t); if (next - t > (size === p.k ? 24 : 36)) break;
+      let i = 0, from = p.at; while (i < size.t.length - 1 && from + size.t[i] <= next + .02) from += size.t[i++];
+      const q = { p, size, from, to: from + size.t[i], stop: new AbortController() }, spare = first ? 6 : 1.5; q.late = left => { const t = film.currentTime; return q.slow = size !== p.s && left > Math.max(spare, q.from - t, (until(video, t) ?? t) - t); };
+      coming++; q.data = open(size.dir + number(i), { count: true, stop: q.stop, late: q.late, limit: first && size === p.k ? 6 : 15 }); q.data.catch(() => {}).finally(() => coming--); line.push(q);
+    } }
   async function pictures() {
     for (;;) {
-      const t = film.currentTime, e = until(video, t), next = e ?? t; if (next >= end - .1) return true;
-      const p = index.parts.find(p => next < p.to - .02) || index.parts[index.parts.length - 1]; let size = pick(p); if (e !== null && e - t > (size === p.k ? 26 : 36)) return false;
-      let i = 0, from = p.at; while (i < size.t.length - 1 && from + size.t[i] <= next + .02) from += size.t[i++];
-      let data; const stop = new AbortController(); loading = { from, to: from + size.t[i], stop }; try { data = await open(size.dir + number(i), { count: true, stop, limit: first && size === p.k ? 6 : 0 }); } catch (x) { if (loading && loading.left) { first = false; continue; } if (x.gone) { await wait(2); index = await list(); now = ''; continue; } if (first && size === p.k) { first = false; speed = speed || 8; continue; } throw x; } finally { loading = null; }
-      first = false; const at = p.at + size.dir;
+      fill(); const q = line[0]; if (!q) return (until(video, film.currentTime) ?? 0) >= end - .1;
+      const { p, size } = q; let data; try { data = await q.data; } catch (x) {
+        if (q.left) continue; clear(); if (x.gone) { await wait(2); index = await list(); now = ''; continue; } if (q.slow) { first = false; continue; } if (x.name === 'AbortError') { speed = one = first ? 12 : 3; first = false; continue; } throw x; }
+      if (q.left) continue; first = false; const at = p.at + size.dir;
       if (at !== now) {      // another part or another sharpness begins: its head first
-        if (!heads.has(size.dir)) heads.set(size.dir, await open(size.dir + 'start.bin')); await rest(video);
+        if (!heads.has(size.dir)) heads.set(size.dir, await open(size.dir + 'start.bin')); if (q.left) continue; await rest(video);
         if (size.codec !== codec) { video.changeType('video/mp4; codecs="' + size.codec + '"'); codec = size.codec; }
         video.timestampOffset = p.at; await add(video, heads.get(size.dir)); now = at; }
-      await add(video, data); const r = video.buffered, back = size === p.k ? 12 : 40; if (r.length && r.start(0) < film.currentTime - back - 12) await drop(video, 0, film.currentTime - back);
+      if (q.left) continue; if (tidy) { tidy = false; const t = film.currentTime, b = video.buffered; if (b.length && b.start(0) < t - 14) await drop(video, 0, t - 12); if (b.length && video.buffered.length && video.buffered.end(video.buffered.length - 1) > t + 48) await drop(video, t + 45, end); if (q.left) continue; } await add(video, data); line[0] === q && line.shift(); const r = video.buffered, back = size === p.k ? 12 : 40; if (r.length && r.start(0) < film.currentTime - back - 12) await drop(video, 0, film.currentTime - back);
     } }
   async function tones() {
     const a = index.audio; for (;;) {
@@ -91,7 +109,7 @@ async function stream(MS) {
   const busy = [false, false], whole = [false, false];
   const go = () => [pictures, tones].forEach(async (f, k) => { if (busy[k]) return; busy[k] = true; try { whole[k] = await f(); if (whole[0] && whole[1] && ms.readyState === 'open') { await rest(video); await rest(sound); ms.endOfStream(); } } catch (e) { self.trouble = String(e); if (film.error && !bad.has('k')) location.search = '?size=l'; setTimeout(go, 2500); } finally { busy[k] = false; } });
   film.addEventListener('play', () => { const r = film.buffered; if (r.length && film.currentTime < r.start(0) && r.start(0) < .5) film.currentTime = r.start(0); });
-  film.addEventListener('seeking', () => { const t = film.currentTime; if (loading && until(video, t) === null && (t < loading.from - .1 || t > loading.to)) { loading.left = true; loading.stop.abort(); } });      // a jump: do not finish loading the place that was left
+  film.addEventListener('seeking', () => { const t = film.currentTime; if (line.length && until(video, t) === null && !line.some(q => t > q.from - .1 && t < q.to)) { clear(); tidy = true; } });      // a jump: do not finish loading the place that was left
   for (const n of ['timeupdate', 'seeking', 'waiting', 'play', 'stalled']) film.addEventListener(n, go); go();
   const label = () => { $('sharp').textContent = film.videoHeight > 2000 ? '4K' : film.videoHeight ? film.videoHeight + 'p' : ''; }; film.addEventListener('resize', label); film.addEventListener('loadedmetadata', label);
 }
