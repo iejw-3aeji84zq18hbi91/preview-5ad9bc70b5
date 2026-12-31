@@ -21,6 +21,8 @@ main{width:100%;max-width:min(1680px,calc((100vh - 150px)*16/9));margin:0 auto}
 #cover svg{position:absolute;left:50%;top:82%;width:clamp(54px,7vw,104px);transform:translate(-50%,-50%);fill:#efe7d8}
 #cover:hover svg{fill:#fff}
 #cover:focus-visible{outline:2px solid #efe7d8;outline-offset:-6px}
+.stage:not(.on) video{visibility:hidden}
+.stage.on #cover{display:none}
 video{display:block;width:100%;height:auto;aspect-ratio:16/9;background:#000}
 h1{margin:14px 0 2px;font:400 30px/1.1 Film,Georgia,serif;color:#efe7d8}
 p{margin:0;max-width:62ch;text-wrap:pretty}
@@ -30,7 +32,7 @@ p{margin:0;max-width:62ch;text-wrap:pretty}
 </head>
 <body>
 <main>
-<div class="stage" id="stage" hidden><video id="film" controls playsinline></video><button id="cover" type="button" aria-label="Play the film"><img id="still" alt="" hidden><svg viewBox="0 0 100 100" aria-hidden="true"><path d="M34 22 82 50 34 78Z"/></svg></button></div>
+<div class="stage" id="stage" hidden><video id="film" controls playsinline></video><button id="cover" type="button" aria-label="Play the film"><img id="still" alt="" decoding="sync" hidden><svg viewBox="0 0 100 100" aria-hidden="true"><path d="M34 22 82 50 34 78Z"/></svg></button></div>
 <div class="words"><h1 id="name"></h1><p id="line"></p></div>
 </main>
 <script>
@@ -79,9 +81,9 @@ async function start() {
   let index; try {
     key = await crypto.subtle.importKey('raw', Uint8Array.from(atob(location.hash.slice(1, 44)), c => c.charCodeAt(0)), 'AES-GCM', false, ['decrypt']); index = JSON.parse(new TextDecoder().decode(await open('index.bin')));
   } catch (e) { say('This needs the complete link', 'Please open the link exactly as it was sent to you, with everything after the # sign.'); return; }
-  const cover = document.getElementById('cover'), still = document.getElementById('still'); document.getElementById('stage').hidden = false; say(...index.lines);
+  const stage = document.getElementById('stage'), cover = document.getElementById('cover'), still = document.getElementById('still'); stage.hidden = false; say(...index.lines);
   open('cover.bin').then(b => { still.src = URL.createObjectURL(new Blob([b], { type: 'image/jpeg' })); still.hidden = false; }).catch(() => {});
-  cover.onclick = () => { film.play().catch(() => {}); film.focus({ preventScroll: true }); }; film.addEventListener('play', () => { cover.hidden = true; });
+  const on = () => stage.classList.add('on'); cover.onclick = () => { on(); film.play().catch(() => {}); film.focus({ preventScroll: true }); }; film.addEventListener('play', on);
   const MS = [self.MediaSource, self.ManagedMediaSource].filter((m, i) => m && m.isTypeSupported(KIND) && !(i === 0 && ask.has('managed')))[0];
   await (MS && !ask.has('whole') ? stream(MS, index) : whole(index));
 }
