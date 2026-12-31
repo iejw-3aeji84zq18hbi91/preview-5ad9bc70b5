@@ -25,7 +25,9 @@ main{width:100%;max-width:min(1680px,calc((100vh - 150px)*16/9));margin:0 auto}
 .stage.on #cover{display:none}
 video{display:block;width:100%;height:auto;aspect-ratio:16/9;background:#000}
 h1{margin:14px 0 2px;font:400 30px/1.1 Film,Georgia,serif;color:#efe7d8}
-p{margin:0;max-width:62ch;text-wrap:pretty}
+p{margin:0;max-width:74ch;text-wrap:pretty}
+.row{display:flex;justify-content:space-between;align-items:baseline;gap:20px}
+#sharp{font:400 30px/1.1 Film,Georgia,serif;color:#efe7d8;white-space:nowrap}
 .words{padding:0 max(20px,env(safe-area-inset-right)) 20px max(20px,env(safe-area-inset-left))}
 @media (max-width:700px){main{max-width:none}}
 </style>
@@ -33,59 +35,78 @@ p{margin:0;max-width:62ch;text-wrap:pretty}
 <body>
 <main>
 <div class="stage" id="stage" hidden><video id="film" controls playsinline></video><button id="cover" type="button" aria-label="Play the film"><img id="still" alt="" decoding="sync" hidden><svg viewBox="0 0 100 100" aria-hidden="true"><path d="M34 22 82 50 34 78Z"/></svg></button></div>
-<div class="words"><h1 id="name"></h1><p id="line"></p></div>
+<div class="words"><div class="row"><h1 id="name"></h1><span id="sharp" aria-live="polite"></span></div><p id="line"></p></div>
 </main>
 <script>
 // The film lies here in locked pieces. The key is the part of the link after the #; it never leaves the browser.
-const film = document.getElementById('film'), say = (a, b) => { document.getElementById('name').textContent = a; document.getElementById('line').textContent = b; }, ask = new URLSearchParams(location.search);
-let key, speed = Math.max(screen.width, screen.height) < 1000 ? 6 : 25;      // megabits a second: a first guess, measured with every piece
-async function open(path) {
-  for (let n = 0; ; n++) try {
-    const t = performance.now(), r = await fetch(path); if (!r.ok) throw Error(r.status); const b = new Uint8Array(await r.arrayBuffer());
-    if (b.length > 2e5) speed = .5 * speed + .5 * b.length * 8 / 1e3 / Math.max(performance.now() - t, 1);
-    return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.subarray(0, 12) }, key, b.subarray(12)));
-  } catch (e) { if (n > 7 || e.name === 'OperationError') throw e; await new Promise(r => setTimeout(r, 400 * 2 ** Math.min(n, 4))); }
-}
-const piece = (size, i) => size.dir + '/' + String(i).padStart(3, '0') + '.bin', KIND = 'video/mp4; codecs="avc1.640028,mp4a.40.2"';
-
-async function stream(MS, index) {
-  const [large, small] = index.sizes, at = [0]; for (const t of large.t) at.push(at[at.length - 1] + t); const end = at[at.length - 1];
-  const ms = new MS(); if (MS !== self.MediaSource) film.disableRemotePlayback = true;
-  film.src = URL.createObjectURL(ms); await new Promise(r => ms.addEventListener('sourceopen', r, { once: true })); ms.duration = end;
-  const sb = ms.addSourceBuffer(KIND), rest = () => new Promise(r => sb.updating ? sb.addEventListener('updateend', r, { once: true }) : r()), heads = new Map(); let now = null, busy = false;
-  const until = t => { for (let i = 0; i < film.buffered.length; i++) if (film.buffered.start(i) - .15 <= t && film.buffered.end(i) > t + .05) return film.buffered.end(i); return null; };
-  async function add(b) {
-    for (;;) { await rest(); try { sb.appendBuffer(b); await rest(); return; } catch (e) {
-      if (e.name !== 'QuotaExceededError') throw e; const t = film.currentTime, r = film.buffered;      // full: let go of what was already seen, then of what lies far ahead
-      if (r.length && r.start(0) < t - 8) sb.remove(0, t - 6); else if (r.length && r.end(r.length - 1) > t + 40) sb.remove(t + 40, end); else await new Promise(k => setTimeout(k, 1000)); } } }
-  async function pump() {
-    if (busy) return; busy = true;
-    try { for (;;) {
-      const t = film.currentTime, e = until(t), next = e ?? t; if (next >= end - .2) { await rest(); if (ms.readyState === 'open') ms.endOfStream(); break; } if (e !== null && e - t > 36) break;
-      let i = at.findIndex(x => x > next + .06) - 1; if (i < 0) i = large.t.length - 1; const size = ask.get('size') === 's' ? small : ask.get('size') === 'l' ? large : speed > 13 ? large : small;
-      if (size !== now) { if (!heads.has(size)) heads.set(size, await open(size.dir + '/start.bin')); await add(heads.get(size)); now = size; }
-      const b = await open(piece(size, i)); await add(b);
-      const r = film.buffered; if (r.length && r.start(0) < film.currentTime - 60) { await rest(); sb.remove(0, film.currentTime - 30); await rest(); }
-    } } finally { busy = false; }
+const $ = n => document.getElementById(n), film = $('film'), say = (a, b) => { $('name').textContent = a; $('line').textContent = b; }, ask = new URLSearchParams(location.search), wait = s => new Promise(r => setTimeout(r, s * 1000));
+let key, index, speed = 0;      // megabits a second, measured with every piece of picture
+async function open(path, o = {}) {      // fetch one file and unlock it; o.limit: give up after so many seconds; o.fresh: never from an old copy
+  for (let n = 0; ; n++) {
+    const stop = new AbortController(), bell = o.limit && setTimeout(() => stop.abort(), o.limit * 1000), t = performance.now();
+    try {
+      const r = await fetch(path, { signal: stop.signal, cache: o.fresh ? 'no-cache' : 'default' }); if (!r.ok) throw Object.assign(Error(path + ' ' + r.status), { gone: r.status === 404 });
+      const b = new Uint8Array(await r.arrayBuffer()); if (o.count) { const v = b.length * 8 / 1e3 / Math.max(performance.now() - t, 1); speed = speed ? .45 * speed + .55 * v : v; }
+      return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.subarray(0, 12) }, key, b.subarray(12)));
+    } catch (e) { if (o.limit || e.gone || e.name === 'OperationError' || n > 9) throw e; await wait(.4 * 2 ** Math.min(n, 4)); } finally { clearTimeout(bell); }
   }
-  const go = () => pump().catch(e => { self.trouble = String(e); setTimeout(go, 3000); });
-  film.addEventListener('play', () => { const r = film.buffered; if (r.length && film.currentTime < r.start(0) && r.start(0) < .5) film.currentTime = r.start(0); });      // the first picture starts a hair after zero
-  for (const n of ['timeupdate', 'seeking', 'waiting', 'play', 'stalled']) film.addEventListener(n, go); go();
 }
-async function whole(index) {      // a browser that cannot take the film piece by piece gets the small one in full first
-  const s = index.sizes[1], b = [await open(s.dir + '/start.bin')], [a, l] = index.lines;
-  for (let i = 0; i < s.t.length; i += 4) { b.push(...await Promise.all([0, 1, 2, 3].filter(k => i + k < s.t.length).map(k => open(piece(s, i + k))))); say(a, 'Loading the film: ' + Math.round(100 * Math.min(i + 4, s.t.length) / s.t.length) + ' percent.'); }
+const list = async () => JSON.parse(new TextDecoder().decode(await open('film.bin', { fresh: true }))), number = i => String(i).padStart(3, '0') + '.bin';
+
+async function stream(MS) {
+  const ms = new MS(), end = index.length, can = c => MS.isTypeSupported('video/mp4; codecs="' + c + '"'), pixels = Math.max(screen.width, screen.height) * devicePixelRatio, phone = Math.max(screen.width, screen.height) < 1000;
+  if (MS !== self.MediaSource) film.disableRemotePlayback = true;
+  film.src = URL.createObjectURL(ms); await new Promise(r => ms.addEventListener('sourceopen', r, { once: true })); ms.duration = end;
+  const video = ms.addSourceBuffer('video/mp4; codecs="' + index.parts[0].l.codec + '"'), sound = ms.addSourceBuffer('audio/mp4; codecs="' + index.audio.codec + '"'); let codec = index.parts[0].l.codec;
+  const rest = b => new Promise(r => b.updating ? b.addEventListener('updateend', r, { once: true }) : r());
+  const until = (b, t) => { for (let i = 0; i < b.buffered.length; i++) if (b.buffered.start(i) - .1 <= t && b.buffered.end(i) > t + .06) return b.buffered.end(i); return null; };
+  async function drop(b, from, to) { await rest(b); b.remove(from, to); await rest(b); }
+  async function add(b, data) {
+    for (;;) { await rest(b); try { b.appendBuffer(data); await rest(b); return; } catch (e) {      // full: let go of what was already seen, then of what lies far ahead
+      if (e.name !== 'QuotaExceededError') throw e; const t = film.currentTime, r = b.buffered;
+      if (r.length && r.start(0) < t - 6) await drop(b, 0, t - 4); else if (r.length && r.end(r.length - 1) > t + 16) await drop(b, t + 16, end); else await wait(1); } } }
+  const heads = new Map(), bad = new Set(); let now = '', first = true;
+  function pick(p) {      // the sharpest one this browser can show and this line can carry
+    const want = ask.get('size'); if (want && p[want]) return p[want];
+    if (p.k && !bad.has('k') && can(p.k.codec) && pixels >= 2000 && (first || speed > (phone ? 2.2 : 1.35) * p.k.rate)) return p.k;
+    return !speed || speed > 1.5 * p.l.rate ? p.l : p.s; }
+  async function pictures() {
+    for (;;) {
+      const t = film.currentTime, e = until(video, t), next = e ?? t; if (next >= end - .1) return true;
+      const p = index.parts.find(p => next < p.to - .02) || index.parts[index.parts.length - 1]; let size = pick(p); if (e !== null && e - t > (size === p.k ? 26 : 36)) return false;
+      let i = 0, from = p.at; while (i < size.t.length - 1 && from + size.t[i] <= next + .02) from += size.t[i++];
+      let data; try { data = await open(size.dir + number(i), { count: true, limit: first && size === p.k ? 6 : 0 }); } catch (x) { if (x.gone) { await wait(2); index = await list(); now = ''; continue; } if (first && size === p.k) { first = false; speed = speed || 8; continue; } throw x; }
+      first = false; const at = p.at + size.dir;
+      if (at !== now) {      // another part or another sharpness begins: its head first
+        if (!heads.has(size.dir)) heads.set(size.dir, await open(size.dir + 'start.bin')); await rest(video);
+        if (size.codec !== codec) { video.changeType('video/mp4; codecs="' + size.codec + '"'); codec = size.codec; }
+        video.timestampOffset = p.at; await add(video, heads.get(size.dir)); now = at; }
+      await add(video, data); const r = video.buffered, back = size === p.k ? 12 : 40; if (r.length && r.start(0) < film.currentTime - back - 12) await drop(video, 0, film.currentTime - back);
+    } }
+  async function tones() {
+    const a = index.audio; for (;;) {
+      const t = film.currentTime, e = until(sound, t), next = e ?? t; if (next >= end - .1) return true; if (e !== null && e - t > 60) return false;
+      let i = 0, from = 0; while (i < a.t.length - 1 && from + a.t[i] <= next + .03) from += a.t[i++];
+      if (!heads.has('sound')) { const h = await open(a.dir + 'start.bin'); await add(sound, h); heads.set('sound', h); } await add(sound, await open(a.dir + number(i))); } }
+  const busy = [false, false], whole = [false, false];
+  const go = () => [pictures, tones].forEach(async (f, k) => { if (busy[k]) return; busy[k] = true; try { whole[k] = await f(); if (whole[0] && whole[1] && ms.readyState === 'open') { await rest(video); await rest(sound); ms.endOfStream(); } } catch (e) { self.trouble = String(e); if (film.error && !bad.has('k')) location.search = '?size=l'; setTimeout(go, 2500); } finally { busy[k] = false; } });
+  film.addEventListener('play', () => { const r = film.buffered; if (r.length && film.currentTime < r.start(0) && r.start(0) < .5) film.currentTime = r.start(0); });
+  for (const n of ['timeupdate', 'seeking', 'waiting', 'play', 'stalled']) film.addEventListener(n, go); go();
+  const label = () => { $('sharp').textContent = film.videoHeight > 2000 ? '4K' : film.videoHeight ? film.videoHeight + 'p' : ''; }; film.addEventListener('resize', label); film.addEventListener('loadedmetadata', label);
+}
+async function whole() {      // an old browser that cannot take the film piece by piece gets a small one in full first
+  const old = JSON.parse(new TextDecoder().decode(await open('index.bin'))).sizes[1], b = [await open(old.dir + '/start.bin')], [a, l] = index.lines;
+  for (let i = 0; i < old.t.length; i += 4) { b.push(...await Promise.all([0, 1, 2, 3].filter(k => i + k < old.t.length).map(k => open(old.dir + '/' + number(i + k))))); say(a, 'Loading the film: ' + Math.round(100 * Math.min(i + 4, old.t.length) / old.t.length) + ' percent.'); }
   film.src = URL.createObjectURL(new Blob(b, { type: 'video/mp4' })); say(a, l);
 }
 async function start() {
-  let index; try {
-    key = await crypto.subtle.importKey('raw', Uint8Array.from(atob(location.hash.slice(1, 44)), c => c.charCodeAt(0)), 'AES-GCM', false, ['decrypt']); index = JSON.parse(new TextDecoder().decode(await open('index.bin')));
-  } catch (e) { say('This needs the complete link', 'Please open the link exactly as it was sent to you, with everything after the # sign.'); return; }
-  const stage = document.getElementById('stage'), cover = document.getElementById('cover'), still = document.getElementById('still'); stage.hidden = false; say(...index.lines);
+  try { key = await crypto.subtle.importKey('raw', Uint8Array.from(atob(location.hash.slice(1, 44)), c => c.charCodeAt(0)), 'AES-GCM', false, ['decrypt']); index = await list(); }
+  catch (e) { self.trouble = String(e); say('This needs the complete link', 'Please open the link exactly as it was sent to you, with everything after the # sign.'); return; }
+  const stage = $('stage'), cover = $('cover'), still = $('still'), on = () => stage.classList.add('on'); stage.hidden = false; say(...index.lines);
   open('cover.bin').then(b => { still.src = URL.createObjectURL(new Blob([b], { type: 'image/jpeg' })); still.hidden = false; }).catch(() => {});
-  const on = () => stage.classList.add('on'); cover.onclick = () => { on(); film.play().catch(() => {}); film.focus({ preventScroll: true }); }; film.addEventListener('play', on);
-  const MS = [self.MediaSource, self.ManagedMediaSource].filter((m, i) => m && m.isTypeSupported(KIND) && !(i === 0 && ask.has('managed')))[0];
-  await (MS && !ask.has('whole') ? stream(MS, index) : whole(index));
+  cover.onclick = () => { on(); film.play().catch(() => {}); film.focus({ preventScroll: true }); }; film.addEventListener('play', on);
+  const l = index.parts[0].l.codec, MS = [self.MediaSource, self.ManagedMediaSource].filter((m, i) => m && m.isTypeSupported('video/mp4; codecs="' + l + '"') && !(i === 0 && ask.has('managed')))[0];
+  await (MS && !ask.has('whole') ? stream(MS) : whole());
 }
 addEventListener('hashchange', () => location.reload()); start().catch(e => { self.trouble = String(e); say('The film did not load', 'Please reload the page.'); });
 </script>
