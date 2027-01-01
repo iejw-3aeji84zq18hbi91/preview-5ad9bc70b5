@@ -12,8 +12,8 @@
 @font-face{font-family:Film;src:url(film.ttf);font-display:block}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%;background:#000}
-body{margin:0;min-height:100vh;min-height:100dvh;display:grid;align-content:center;background:#000;color:#b9b0a2;font:400 16px/1.5 "Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
-main{width:100%;max-width:min(1680px,calc((100vh - 150px)*16/9));margin:0 auto}
+body{margin:0;background:#000;color:#b9b0a2;font:400 16px/1.5 "Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+main{width:100%;max-width:min(1680px,calc((100vh - 150px)*16/9));min-height:100vh;min-height:100dvh;margin:0 auto;display:grid;align-content:center}
 [hidden]{display:none!important}
 .stage{position:relative;aspect-ratio:16/9;background:#000}
 #cover{all:unset;position:absolute;inset:0;cursor:pointer;background:#000;-webkit-tap-highlight-color:transparent}
@@ -29,14 +29,30 @@ p{margin:0;max-width:74ch;text-wrap:pretty}
 .row{display:flex;justify-content:space-between;align-items:baseline;gap:20px}
 #sharp{font:400 30px/1.1 Film,Georgia,serif;color:#efe7d8;white-space:nowrap}
 .words{padding:0 max(20px,env(safe-area-inset-right)) 20px max(20px,env(safe-area-inset-left))}
-@media (max-width:700px){main{max-width:none}}
+button.link{all:unset;cursor:pointer;color:#efe7d8;white-space:nowrap;text-decoration:underline;text-decoration-color:#7b7366;text-decoration-thickness:1px;text-underline-offset:4px}
+button.link:hover,#where a:hover{text-decoration-color:currentColor}
+button.link:focus-visible,#where a:focus-visible{outline:2px solid #efe7d8;outline-offset:4px}
+#where{max-width:1180px;margin:0 auto;padding:40px max(20px,env(safe-area-inset-right)) 140px max(20px,env(safe-area-inset-left))}
+h2{margin:0 0 10px;font:400 clamp(32px,4vw,46px)/1.08 Film,Georgia,serif;color:#efe7d8;text-wrap:balance}
+#where>p{font-size:17px}
+#claims{list-style:none;margin:36px 0 0;padding:0}
+#claims li{display:grid;grid-template-columns:64px minmax(0,1.25fr) minmax(0,1fr);gap:0 36px;align-items:baseline;padding:22px 0;border-top:1px solid #2c2822}
+#claims .time{font:400 24px/1 Film,Georgia,serif;justify-self:start}
+.said{font-size:18px;line-height:1.45;color:#efe7d8;max-width:44ch}
+.note{font-size:15px;margin-top:6px;max-width:52ch}
+.from{font-size:16px;line-height:1.4}
+.from a{display:block;color:#efe7d8;text-decoration:underline;text-decoration-color:#7b7366;text-decoration-thickness:1px;text-underline-offset:4px;text-wrap:pretty}
+.from a+a{margin-top:9px}
+@media (max-width:700px){main{max-width:none;min-height:0;padding-top:max(24px,env(safe-area-inset-top))}#where{padding-top:28px}#claims li{grid-template-columns:52px minmax(0,1fr);gap:0 14px}.from{grid-column:2;margin-top:12px}.from a{padding:4px 0}.from a+a{margin-top:4px}}
+@media print{html,body{background:#fff;color:#333}main,#jump{display:none!important}#where{padding:0;max-width:none}h2,.said,.from a,button.link{color:#000}#claims li{border-color:#bbb;break-inside:avoid}.from a::after{content:" " attr(href);display:block;font-size:11px;color:#555;overflow-wrap:anywhere}}
 </style>
 </head>
 <body>
 <main>
 <div class="stage" id="stage" hidden><video id="film" controls playsinline></video><button id="cover" type="button" aria-label="Play the film"><img id="still" alt="" decoding="sync" hidden><svg viewBox="0 0 100 100" aria-hidden="true"><path d="M34 22 82 50 34 78Z"/></svg></button></div>
-<div class="words"><div class="row"><h1 id="name"></h1><span id="sharp" aria-live="polite"></span></div><p id="line"></p></div>
+<div class="words"><div class="row"><h1 id="name"></h1><span id="sharp" aria-live="polite"></span></div><div class="row"><p id="line"></p><button class="link" id="down" type="button" hidden>Sources</button></div></div>
 </main>
+<section id="where" hidden><h2>Where every claim comes from</h2><p id="how"></p><ol id="claims"></ol></section>
 <script>
 // The film lies here in locked pieces. The key is the part of the link after the #; it never leaves the browser.
 const $ = n => document.getElementById(n), film = $('film'), say = (a, b) => { $('name').textContent = a; $('line').textContent = b; }, ask = new URLSearchParams(location.search), wait = s => new Promise(r => setTimeout(r, s * 1000));
@@ -117,12 +133,23 @@ async function whole() {      // an old browser that cannot take the film piece 
   const w = index.whole, b = []; for (let i = 0; i < w.n; i += 4) { b.push(...await Promise.all([0, 1, 2, 3].filter(k => i + k < w.n).map(k => open(w.dir + number(i + k))))); say(index.lines[0], 'Loading the film: ' + Math.round(100 * Math.min(i + 4, w.n) / w.n) + ' percent.'); }
   film.src = URL.createObjectURL(new Blob(b, { type: 'video/mp4' })); say(index.lines[0], '8 minutes 16 seconds, with sound. This is an older browser, so the film plays in 720p here.');
 }
+function sources(rows, play) {      // under the film: every claim, the moment it is said, and the link behind it
+  if (!rows || !rows.length) return;
+  const make = (tag, name, text) => { const e = document.createElement(tag); if (name) e.className = name; if (text) e.textContent = text; return e; }, ours = rows.some(r => r[4]);
+  $('how').textContent = ours ? 'Press a time to hear it in the film. Where it says “Our own test,” we ran it ourselves, and the record of the run is on the proof page. Ask us, and we run it again while you watch.' : 'Press a time to hear it in the film.'; $('how').hidden = false;
+  $('claims').replaceChildren(...rows.map(([t, text, links, note, own]) => {
+    const li = make('li'), b = make('button', 'link time', Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0')), said = make('div'), from = make('div', 'from'); b.type = 'button'; b.setAttribute('aria-label', 'Play the film from ' + b.textContent); b.onclick = () => play(t);
+    said.append(make('p', 'said', text)); if (note) said.append(make('p', 'note', note));
+    if (own) from.append(make('p', '', 'Our own test')); for (const [what, link] of links) { if (!/^https:\/\//.test(link)) { from.append(make('p', '', what)); continue; } const a = make('a', '', what); a.href = link; a.target = '_blank'; a.rel = 'noopener noreferrer'; from.append(a); }
+    li.append(b, said, from); return li; }));
+  $('where').hidden = $('down').hidden = false; $('down').onclick = () => $('where').scrollIntoView({ behavior: 'smooth' });      // no # link here: what stands after the # is the key
+}
 async function start() {
   try { key = await crypto.subtle.importKey('raw', Uint8Array.from(atob(location.hash.slice(1, 44)), c => c.charCodeAt(0)), 'AES-GCM', false, ['decrypt']); index = await list(); }
   catch (e) { self.trouble = String(e); say('This needs the complete link', 'Please open the link exactly as it was sent to you, with everything after the # sign.'); return; }
   const stage = $('stage'), cover = $('cover'), still = $('still'), on = () => stage.classList.add('on'), k = index.parts[0].k, four = k && [self.MediaSource, self.ManagedMediaSource].some(m => m && m.isTypeSupported('video/mp4; codecs="' + k.codec + '"')) && Math.max(screen.width, screen.height) * devicePixelRatio >= 2000; stage.hidden = false; say(index.lines[0], four ? index.lines[1] : index.lines[1].replace(', in 4K', ''));      // only promise what this screen and this browser can show
   open('cover.bin').then(b => { still.src = URL.createObjectURL(new Blob([b], { type: 'image/jpeg' })); still.hidden = false; }).catch(() => {});
-  cover.onclick = () => { on(); film.play().catch(() => {}); film.focus({ preventScroll: true }); }; film.addEventListener('play', on);
+  cover.onclick = () => { on(); film.play().catch(() => {}); film.focus({ preventScroll: true }); }; film.addEventListener('play', on); sources(index.sources, t => { film.currentTime = Math.max(0, t - .2); on(); film.play().catch(() => {}); stage.scrollIntoView({ behavior: 'smooth', block: 'center' }); film.focus({ preventScroll: true }); });
   const l = index.parts[0].l.codec, MS = [self.MediaSource, self.ManagedMediaSource].filter((m, i) => m && m.isTypeSupported('video/mp4; codecs="' + l + '"') && !(i === 0 && ask.has('managed')))[0];
   await (MS && !ask.has('whole') ? stream(MS) : whole());
 }
