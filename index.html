@@ -45,7 +45,7 @@ function measure(bytes, ms, side, sure) { const v = Math.min(bytes * 8 / 1e3 / M
 async function counted(r, o, stop) {      // take a piece in and watch how fast it comes; one that will be too late is given up, so a smaller one can take its place
   const all = +r.headers.get('content-length'), t = performance.now(), side = coming, from = r.body.getReader(), parts = []; let got = 0;
   for (;;) { const { done, value } = await from.read(); if (done) break; parts.push(value); got += value.length; const ms = performance.now() - t;
-    if (all && ms > 700 && got < all && o.late && o.late((all - got) * ms / got / 1000)) { measure(got, ms, side, true); stop.abort(); throw Error('late'); } }
+    if (all && got < all && o.late && ms > o.patience() && o.late((all - got) * ms / got / 1000)) { measure(got, ms, side, true); stop.abort(); throw Error('late'); } }
   measure(got, performance.now() - t, side); const b = new Uint8Array(got); let k = 0; for (const x of parts) { b.set(x, k); k += x.length; } return b;
 }
 async function open(path, o = {}) {      // fetch one file and unlock it; o.limit: give up after so many seconds; o.count: measure the line with it; o.late: ask whether it will come too late; o.fresh: never from an old copy; o.stop: lets go of it when the viewer has jumped away
@@ -72,7 +72,7 @@ async function stream(MS) {
     for (;;) { await rest(b); try { b.appendBuffer(data); await rest(b); return; } catch (e) {      // full: let go of what was already seen, then of what lies far ahead
       if (e.name !== 'QuotaExceededError') throw e; const t = film.currentTime, r = b.buffered;
       if (r.length && r.start(0) < t - 6) await drop(b, 0, t - 4); else if (r.length && r.end(r.length - 1) > t + 16) await drop(b, t + 16, end); else await wait(1); } } }
-  const heads = new Map(), bad = new Set(); let now = '', first = true, tidy = false;      // tidy: after a jump, let go of what lies far from the new place
+  const heads = new Map(), bad = new Set(); let now = '', first = true, again = -1e9, tidy = false;      // tidy: after a jump, let go of what lies far from the new place
   function pick(p, ahead) {      // the sharpest one this browser can show and this line can carry
     const want = ask.get('size'); if (want && p[want]) return p[want];
     const room = ahead > 1 ? Math.max(2, .8 * ahead) : 2, soon = s => !one || 4 * s.rate / one < room;      // after a jump the first piece has to be there within two seconds; what lies further ahead may take its time
@@ -86,14 +86,14 @@ async function stream(MS) {
       const e = until(video, t), next = line.length ? line[line.length - 1].to : e ?? t; if (next >= end - .1) break;
       const p = index.parts.find(p => next < p.to - .02) || index.parts[index.parts.length - 1], size = pick(p, next - t); if (next - t > (size === p.k ? 24 : 36)) break;
       let i = 0, from = p.at; while (i < size.t.length - 1 && from + size.t[i] <= next + .02) from += size.t[i++];
-      const q = { p, size, from, to: from + size.t[i], stop: new AbortController() }, spare = first ? 6 : 1.5; q.late = left => { const t = film.currentTime; return q.slow = size !== p.s && left > Math.max(spare, q.from - t, (until(video, t) ?? t) - t); };
-      coming++; q.data = open(size.dir + number(i), { count: true, stop: q.stop, late: q.late, limit: first && size === p.k ? 6 : 15 }); q.data.catch(() => {}).finally(() => coming--); line.push(q);
+      const q = { p, size, from, to: from + size.t[i], stop: new AbortController(), was: [speed, one] }, spare = first ? 6 : 1.5; q.late = left => { const t = film.currentTime; return q.slow = size !== p.s && left > Math.max(spare, q.from - t, (until(video, t) ?? t) - t); };
+      coming++; q.data = open(size.dir + number(i), { count: true, stop: q.stop, late: q.late, patience: () => Math.min(3000, Math.max(700, 150 * (q.from - film.currentTime))), limit: first && size === p.k ? 6 : 15 }); q.data.catch(() => {}).finally(() => coming--); line.push(q);
     } }
   async function pictures() {
     for (;;) {
       fill(); const q = line[0]; if (!q) return (until(video, film.currentTime) ?? 0) >= end - .1;
       const { p, size } = q; let data; try { data = await q.data; } catch (x) {
-        if (q.left) continue; clear(); if (x.gone) { await wait(2); index = await list(); now = ''; continue; } if (q.slow) { first = false; continue; } if (x.name === 'AbortError') { speed = one = first ? 12 : 3; first = false; continue; } throw x; }
+        if (q.left) continue; clear(); if (x.gone) { await wait(2); index = await list(); now = ''; continue; } if (q.slow) { first = false; const t = film.currentTime; if ((until(video, t) ?? t) - t > 12 && performance.now() - again > 30000) { again = performance.now(); [speed, one] = q.was; } continue; } /* one hiccup of the line with enough in store: ask for the same piece once more before going down */ if (x.name === 'AbortError') { speed = one = first ? 12 : 3; first = false; continue; } throw x; }
       if (q.left) continue; first = false; const at = p.at + size.dir;
       if (at !== now) {      // another part or another sharpness begins: its head first
         if (!heads.has(size.dir)) heads.set(size.dir, await open(size.dir + 'start.bin')); if (q.left) continue; await rest(video);
@@ -120,7 +120,7 @@ async function whole() {      // an old browser that cannot take the film piece 
 async function start() {
   try { key = await crypto.subtle.importKey('raw', Uint8Array.from(atob(location.hash.slice(1, 44)), c => c.charCodeAt(0)), 'AES-GCM', false, ['decrypt']); index = await list(); }
   catch (e) { self.trouble = String(e); say('This needs the complete link', 'Please open the link exactly as it was sent to you, with everything after the # sign.'); return; }
-  const stage = $('stage'), cover = $('cover'), still = $('still'), on = () => stage.classList.add('on'); stage.hidden = false; say(...index.lines);
+  const stage = $('stage'), cover = $('cover'), still = $('still'), on = () => stage.classList.add('on'), k = index.parts[0].k, four = k && [self.MediaSource, self.ManagedMediaSource].some(m => m && m.isTypeSupported('video/mp4; codecs="' + k.codec + '"')) && Math.max(screen.width, screen.height) * devicePixelRatio >= 2000; stage.hidden = false; say(index.lines[0], four ? index.lines[1] : index.lines[1].replace(', in 4K', ''));      // only promise what this screen and this browser can show
   open('cover.bin').then(b => { still.src = URL.createObjectURL(new Blob([b], { type: 'image/jpeg' })); still.hidden = false; }).catch(() => {});
   cover.onclick = () => { on(); film.play().catch(() => {}); film.focus({ preventScroll: true }); }; film.addEventListener('play', on);
   const l = index.parts[0].l.codec, MS = [self.MediaSource, self.ManagedMediaSource].filter((m, i) => m && m.isTypeSupported('video/mp4; codecs="' + l + '"') && !(i === 0 && ask.has('managed')))[0];
