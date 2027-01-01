@@ -114,9 +114,8 @@ async function stream(MS) {
   const label = () => { $('sharp').textContent = film.videoHeight > 2000 ? '4K' : film.videoHeight ? film.videoHeight + 'p' : ''; }; film.addEventListener('resize', label); film.addEventListener('loadedmetadata', label);
 }
 async function whole() {      // an old browser that cannot take the film piece by piece gets a small one in full first
-  const old = JSON.parse(new TextDecoder().decode(await open('index.bin'))).sizes[1], b = [await open(old.dir + '/start.bin')], [a, l] = index.lines;
-  for (let i = 0; i < old.t.length; i += 4) { b.push(...await Promise.all([0, 1, 2, 3].filter(k => i + k < old.t.length).map(k => open(old.dir + '/' + number(i + k))))); say(a, 'Loading the film: ' + Math.round(100 * Math.min(i + 4, old.t.length) / old.t.length) + ' percent.'); }
-  film.src = URL.createObjectURL(new Blob(b, { type: 'video/mp4' })); say(a, l);
+  const w = index.whole, b = []; for (let i = 0; i < w.n; i += 4) { b.push(...await Promise.all([0, 1, 2, 3].filter(k => i + k < w.n).map(k => open(w.dir + number(i + k))))); say(index.lines[0], 'Loading the film: ' + Math.round(100 * Math.min(i + 4, w.n) / w.n) + ' percent.'); }
+  film.src = URL.createObjectURL(new Blob(b, { type: 'video/mp4' })); say(index.lines[0], '8 minutes 16 seconds, with sound. This is an older browser, so the film plays in 720p here.');
 }
 async function start() {
   try { key = await crypto.subtle.importKey('raw', Uint8Array.from(atob(location.hash.slice(1, 44)), c => c.charCodeAt(0)), 'AES-GCM', false, ['decrypt']); index = await list(); }
